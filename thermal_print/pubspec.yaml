@@ -1,0 +1,53 @@
+name: thermal_print
+description: Thermal receipt printer client for Android
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.7.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+  # Background service (persistent printer connection)
+  flutter_background_service: ^5.0.5
+  flutter_background_service_android: ^6.2.2
+
+  # Notifications
+  flutter_local_notifications: ^17.2.4
+
+  # Share intent (receive PDFs/text from other apps)
+  receive_sharing_intent: ^1.8.0
+
+  # PDF rendering to bitmap
+  pdf: ^3.10.7
+  printing: ^5.13.2
+
+  # Image processing for ESC/POS bitmap conversion
+  image: ^4.2.0
+
+  # Network utilities
+  network_info_plus: ^5.0.3
+
+  # Persistence
+  shared_preferences: ^2.3.3
+  path_provider: ^2.1.4
+
+  # State management
+  provider: ^6.1.2
+
+  # Permissions
+  permission_handler: ^11.3.1
+
+  # Utilities
+  uuid: ^4.4.2
+  cupertino_icons: ^1.0.8
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true
