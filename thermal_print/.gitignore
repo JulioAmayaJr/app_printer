@@ -43,3 +43,11 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+# Flutter / Android build files
+build/
+.dart_tool/
+android/app/build/
+android/.gradle/
+*.apk
+*.aab

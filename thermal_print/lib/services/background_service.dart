@@ -33,7 +33,7 @@ class AppBackgroundService {
     await service.configure(
       androidConfiguration: AndroidConfiguration(
         onStart: _onServiceStart,
-        autoStart: true,
+        autoStart: false,
         isForegroundMode: true,
         notificationChannelId: 'printer_service_channel',
         initialNotificationTitle: 'Thermal Print',

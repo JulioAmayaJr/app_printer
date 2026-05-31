@@ -5,17 +5,10 @@ allprojects {
     }
 }
 
-// C: drive is full — redirect all build output to D: drive.
-val newBuildDir: Directory = rootProject.layout.buildDirectory
-    .dir("D:/flutter_builds/thermal_print").get()
-rootProject.layout.buildDirectory.value(newBuildDir)
+rootProject.layout.buildDirectory.set(file("../build"))
 
 subprojects {
-    val newSubprojectBuildDir: Directory = newBuildDir.dir(project.name)
-    project.layout.buildDirectory.value(newSubprojectBuildDir)
-}
-
-subprojects {
+    project.layout.buildDirectory.set(rootProject.layout.buildDirectory.dir(project.name))
     project.evaluationDependsOn(":app")
 }
 

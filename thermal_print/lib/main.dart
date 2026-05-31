@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:provider/provider.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 
@@ -9,6 +11,8 @@ import 'services/background_service.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Android 13+ requires POST_NOTIFICATIONS at runtime; startForeground() crashes without it.
+  await Permission.notification.request();
   await AppBackgroundService.init();
   runApp(const ThermalPrintApp());
 }
@@ -21,6 +25,27 @@ class ThermalPrintApp extends StatefulWidget {
 }
 
 class _ThermalPrintAppState extends State<ThermalPrintApp> {
+  static const _printFileChannel =
+      MethodChannel('com.codefactory.thermal_print/print_file');
+
+  void _initPrintFileChannel() {
+    // Hot start: CodePrintService calls invokeMethod("printFile") directly.
+    _printFileChannel.setMethodCallHandler((call) async {
+      if (call.method == 'printFile') {
+        final path = call.arguments as String?;
+        if (path != null && path.isNotEmpty) {
+          _provider?.enqueuePrintJob(path: path, mimeType: 'application/pdf');
+        }
+      }
+    });
+    // Cold start: path was stored in pendingFilePath before Dart handler was ready.
+    _printFileChannel.invokeMethod<String>('getPendingFile').then((path) {
+      if (path != null && path.isNotEmpty) {
+        _provider?.enqueuePrintJob(path: path, mimeType: 'application/pdf');
+      }
+    }).catchError((_) {});
+  }
+
   StreamSubscription? _intentSub;
   AppProvider? _provider;
 
@@ -28,6 +53,7 @@ class _ThermalPrintAppState extends State<ThermalPrintApp> {
   void initState() {
     super.initState();
     _initSharingIntent();
+    _initPrintFileChannel();
   }
 
   void _initSharingIntent() {
@@ -66,7 +92,7 @@ class _ThermalPrintAppState extends State<ThermalPrintApp> {
         return p;
       },
       child: MaterialApp(
-        title: 'Thermal Print',
+        title: 'code_print',
         debugShowCheckedModeBanner: false,
         theme: ThemeData(
           colorScheme: ColorScheme.fromSeed(

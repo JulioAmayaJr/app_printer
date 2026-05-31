@@ -1,5 +1,5 @@
 name: thermal_print
-description: Thermal receipt printer client for Android
+description: code_print — thermal receipt printer with Android system print service
 publish_to: 'none'
 version: 1.0.0+1
 
