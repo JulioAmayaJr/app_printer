@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.pdf.PdfRenderer
 import android.os.Handler
 import android.os.Looper
@@ -33,6 +34,7 @@ class CodePrintService : PrintService() {
         private const val SP_LIST_PREFIX = "VGhpcyBpcyB0aGUgcHJlZml4IGZvciBhIGxpc3Qu!"
         // 80 mm at 203 DPI = 576 dots; 576/8 = 72 bytes per raster line
         private const val PAPER_WIDTH_DOTS = 576
+        private const val BAND_HEIGHT = 4096          // dots per render band (~9 MB ARGB_8888 each)
         private const val SOCKET_CONNECT_TIMEOUT_MS = 8_000
         private const val SOCKET_WRITE_TIMEOUT_MS = 15_000
         private const val KEEP_ALIVE_INTERVAL_MS = 5_000L
@@ -306,13 +308,7 @@ class CodePrintService : PrintService() {
             for (i in 0 until renderer.pageCount) {
                 renderer.openPage(i).use { page ->
                     Log.d(TAG, "render: page $i — ${page.width}×${page.height} pts")
-                    val rendered = renderPageToBitmap(page)
-                    val bwBmp = toBW(rendered)
-                    rendered.recycle()
-                    val trimmed = trimTrailingWhitespace(bwBmp)   // <-- NUEVO
-                    bwBmp.recycle()                               // <-- recicla el original
-                    out.write(encodeRaster(trimmed))
-                    trimmed.recycle()                             // <-- recicla el recortado
+                    out.write(renderPageBanded(page))
                 }
                 if (i < renderer.pageCount - 1) {
                     out.write(byteArrayOf(0x1B, 0x64, 1))  // ESC d 1 — feed 1 line (no cut between pages)
@@ -359,16 +355,80 @@ class CodePrintService : PrintService() {
         return Bitmap.createBitmap(src, 0, 0, width, newHeight)
     }
 
-    private fun renderPageToBitmap(page: PdfRenderer.Page): Bitmap {
+    // Renders a page as a sequence of BAND_HEIGHT-dot tall bands.
+    // Each band is rendered with a width-anchored Matrix so content always fills 576 dots.
+    // Stops early when a fully blank band is found after content, avoiding OOM on 200-inch PDFs.
+    private fun renderPageBanded(page: PdfRenderer.Page): ByteArray {
         val scale = PAPER_WIDTH_DOTS.toFloat() / page.width.toFloat()
-        val bmpW = PAPER_WIDTH_DOTS
-        // Limita la altura a ~1.5m (12000 dots a 203dpi) para no reventar RAM
-        // ni pasar el limite de 65535 del comando GS v 0. El trim quita lo blanco igual.
-        val fullH = (page.height * scale).toInt().coerceAtLeast(1)
-        val bmpH = fullH.coerceAtMost(12000)
-        val bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
-        page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
-        return bmp
+        val totalH = (page.height * scale).toInt().coerceAtLeast(1)
+        val out = ByteArrayOutputStream()
+        Log.d(TAG, "renderPageBanded: scale=$scale totalH=$totalH")
+
+        // prevBand: the last non-blank band seen — held in memory so we can trim it
+        // once we know it's truly the last (either next band is blank or page ends).
+        var prevBand: Bitmap? = null
+        var y = 0
+
+        while (y < totalH) {
+            val bandH = BAND_HEIGHT.coerceAtMost(totalH - y)
+
+            // Scale uniformly anchored to width; translate so this band's rows land at y=0.
+            val renderBmp = Bitmap.createBitmap(PAPER_WIDTH_DOTS, bandH, Bitmap.Config.ARGB_8888)
+            val matrix = Matrix().apply {
+                setScale(scale, scale)
+                postTranslate(0f, -y.toFloat())
+            }
+            page.render(renderBmp, null, matrix, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
+            val bandBmp = toBW(renderBmp)
+            renderBmp.recycle()
+
+            if (bandHasContent(bandBmp)) {
+                // prevBand (if any) is confirmed full-content — flush it without trimming.
+                prevBand?.let { prev ->
+                    out.write(encodeRaster(prev))
+                    prev.recycle()
+                }
+                prevBand = bandBmp
+            } else {
+                bandBmp.recycle()
+                if (prevBand != null) {
+                    // prevBand is the last content band — trim trailing whitespace and encode.
+                    val trimmed = trimTrailingWhitespace(prevBand!!)
+                    out.write(encodeRaster(trimmed))
+                    if (trimmed !== prevBand) trimmed.recycle()
+                    prevBand!!.recycle()
+                    prevBand = null
+                    Log.d(TAG, "renderPageBanded: blank band at y=$y, early stop")
+                    break
+                }
+                // No content encountered yet — skip leading blank bands.
+            }
+
+            y += bandH
+        }
+
+        // Flush last content band if page ended without a trailing blank band.
+        prevBand?.let { prev ->
+            val trimmed = trimTrailingWhitespace(prev)
+            out.write(encodeRaster(trimmed))
+            if (trimmed !== prev) trimmed.recycle()
+            prev.recycle()
+        }
+
+        return out.toByteArray()
+    }
+
+    private fun bandHasContent(bmp: Bitmap): Boolean {
+        val row = IntArray(bmp.width)
+        for (y in 0 until bmp.height) {
+            bmp.getPixels(row, 0, bmp.width, 0, y, bmp.width, 1)
+            for (x in 0 until bmp.width) {
+                val p = row[x]
+                val lum = Color.red(p) * 0.299 + Color.green(p) * 0.587 + Color.blue(p) * 0.114
+                if (lum < 128) return true
+            }
+        }
+        return false
     }
 
     // Composites the rendered page onto a white background so transparent areas
