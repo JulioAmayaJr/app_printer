@@ -133,9 +133,9 @@ class CodePrintService : PrintService() {
     private fun buildPrinter(): PrinterInfo {
         val id = generatePrinterId("code_print_main")
         val label = defaultPrinterLabel()
-        // 80 mm ≈ 3150 mils; height 11000 mils = 11 in (continuous roll)
-        val roll80mm = PrintAttributes.MediaSize("THERMAL_80MM", "Thermal 80mm", 3150, 11000)
-        val roll57mm = PrintAttributes.MediaSize("THERMAL_57MM", "Thermal 57mm", 2244, 11000)
+        // 80 mm ≈ 3150 mils; height 200000 mils = 200 in (~5 m) — prevents WebView pagination
+        val roll80mm = PrintAttributes.MediaSize("THERMAL_80MM", "Thermal 80mm", 3150, 200_000)
+        val roll57mm = PrintAttributes.MediaSize("THERMAL_57MM", "Thermal 57mm", 2244, 200_000)
         val caps = PrinterCapabilitiesInfo.Builder(id).apply {
             addMediaSize(roll80mm, true)
             addMediaSize(roll57mm, false)
@@ -309,11 +309,13 @@ class CodePrintService : PrintService() {
                     val rendered = renderPageToBitmap(page)
                     val bwBmp = toBW(rendered)
                     rendered.recycle()
-                    out.write(encodeRaster(bwBmp))
-                    bwBmp.recycle()
+                    val trimmed = trimTrailingWhitespace(bwBmp)   // <-- NUEVO
+                    bwBmp.recycle()                               // <-- recicla el original
+                    out.write(encodeRaster(trimmed))
+                    trimmed.recycle()                             // <-- recicla el recortado
                 }
                 if (i < renderer.pageCount - 1) {
-                    out.write(byteArrayOf(0x1D, 0x56, 0x42, 0))  // GS V B 0 — partial cut
+                    out.write(byteArrayOf(0x1B, 0x64, 1))  // ESC d 1 — feed 1 line (no cut between pages)
                 }
             }
         }
@@ -325,12 +327,45 @@ class CodePrintService : PrintService() {
         return out.toByteArray()
     }
 
+    private fun trimTrailingWhitespace(src: Bitmap): Bitmap {
+        val width = src.width
+        val height = src.height
+        val row = IntArray(width)
+        var lastContentRow = -1
+
+        // Recorre de abajo hacia arriba; en cuanto encuentra contenido, para.
+        for (y in height - 1 downTo 0) {
+            src.getPixels(row, 0, width, 0, y, width, 1)
+            var hasDark = false
+            for (x in 0 until width) {
+                val p = row[x]
+                val lum = (Color.red(p) * 0.299 +
+                           Color.green(p) * 0.587 +
+                           Color.blue(p) * 0.114)
+                if (lum < 128) { hasDark = true; break }
+            }
+            if (hasDark) { lastContentRow = y; break }
+        }
+
+        // Si no hay contenido, deja una franja mínima para no crashear.
+        if (lastContentRow < 0) lastContentRow = 0
+
+        // Deja un pequeño margen inferior (ej. 24 dots ≈ 3mm) para que no quede pegado al corte.
+        val bottomMargin = 24
+        val newHeight = (lastContentRow + 1 + bottomMargin).coerceAtMost(height)
+
+        if (newHeight >= height) return src  // nada que recortar
+
+        return Bitmap.createBitmap(src, 0, 0, width, newHeight)
+    }
+
     private fun renderPageToBitmap(page: PdfRenderer.Page): Bitmap {
-        // Scale page width to PAPER_WIDTH_DOTS, preserve aspect ratio.
-        // PdfRenderer page dimensions are in points (1 pt = 1/72 in).
         val scale = PAPER_WIDTH_DOTS.toFloat() / page.width.toFloat()
         val bmpW = PAPER_WIDTH_DOTS
-        val bmpH = (page.height * scale).toInt().coerceAtLeast(1)
+        // Limita la altura a ~1.5m (12000 dots a 203dpi) para no reventar RAM
+        // ni pasar el limite de 65535 del comando GS v 0. El trim quita lo blanco igual.
+        val fullH = (page.height * scale).toInt().coerceAtLeast(1)
+        val bmpH = fullH.coerceAtMost(12000)
         val bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
         page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
         return bmp
@@ -346,45 +381,36 @@ class CodePrintService : PrintService() {
         return bw
     }
 
-    // Encodes a white-background bitmap as a GS v 0 ESC/POS raster image command.
-    // 1 bit per pixel, MSB first: 1 = print dot (dark pixel), 0 = no dot (white).
     private fun encodeRaster(bitmap: Bitmap): ByteArray {
         val width = bitmap.width
         val height = bitmap.height
         val bytesPerLine = (width + 7) / 8
-
         val out = ByteArrayOutputStream()
-
-        // GS v 0 — print raster bit image
-        // 1D 76 30 m  xL xH  yL yH  d1...dk
-        out.write(0x1D)  // GS
-        out.write(0x76)  // v
-        out.write(0x30)  // 0
-        out.write(0x00)  // m: normal density
-        out.write(bytesPerLine and 0xFF)           // xL
-        out.write((bytesPerLine shr 8) and 0xFF)   // xH
-        out.write(height and 0xFF)                 // yL
-        out.write((height shr 8) and 0xFF)         // yH
-
+    
+        out.write(0x1D); out.write(0x76); out.write(0x30); out.write(0x00)
+        out.write(bytesPerLine and 0xFF)
+        out.write((bytesPerLine shr 8) and 0xFF)
+        out.write(height and 0xFF)
+        out.write((height shr 8) and 0xFF)
+    
+        val rowPixels = IntArray(width)
         for (y in 0 until height) {
+            bitmap.getPixels(rowPixels, 0, width, 0, y, width, 1)
             for (xByte in 0 until bytesPerLine) {
                 var b = 0
                 for (bit in 0 until 8) {
                     val x = xByte * 8 + bit
                     if (x < width) {
-                        val pixel = bitmap.getPixel(x, y)
-                        val luminance = (Color.red(pixel) * 0.299 +
-                                        Color.green(pixel) * 0.587 +
-                                        Color.blue(pixel) * 0.114).toInt()
-                        if (luminance < 128) {
-                            b = b or (0x80 ushr bit)
-                        }
+                        val pixel = rowPixels[x]
+                        val lum = (Color.red(pixel) * 0.299 +
+                                   Color.green(pixel) * 0.587 +
+                                   Color.blue(pixel) * 0.114).toInt()
+                        if (lum < 128) b = b or (0x80 ushr bit)
                     }
                 }
                 out.write(b)
             }
         }
-
         return out.toByteArray()
     }
 
